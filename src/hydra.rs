@@ -8,13 +8,15 @@ use crate::jepa::JepaForecast;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
-    /// Local OpenAI-compatible obliterated / uncensored model (e.g. Ollama / LM Studio / llama.cpp).
+    /// Local MLX / OpenAI-compatible obliterated model (`http://127.0.0.1:8080/v1`).
     LocalObliterated,
+    /// Apple Intelligence (`apple-ai-bridge`).
+    AppleAi,
     /// NVIDIA NIM free-tier / API inference endpoint.
     NvidiaNim,
     /// Google Gemini API endpoint.
     Gemini,
-    /// Antigravity (AGY) multi-agent delegation / MCP gateway.
+    /// Antigravity (AGY) multi-agent delegation (`antigravity-bridge`).
     AgyDelegation,
 }
 
@@ -30,10 +32,13 @@ pub struct ProviderEndpoint {
     pub priority: u8,
 }
 
-/// Top-level Hydra Auto-Router configuration (local + free-tier + Gemini + AGY).
+/// Top-level Hydra Auto-Router configuration (exact replica of multi-model-ai-gateway + JEPA + AGY).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HydraConfig {
     pub endpoints: Vec<ProviderEndpoint>,
+    pub nvidia_fast_model: String,
+    pub nvidia_balanced_model: String,
+    pub nvidia_hard_model: String,
     pub circuit_breaker_cooldown_secs: u64,
     pub max_consecutive_failures: u32,
     pub prefer_local_on_low_surprise: bool,
@@ -55,14 +60,23 @@ impl Default for HydraConfig {
                     priority: 1,
                 },
                 ProviderEndpoint {
+                    kind: ProviderKind::AppleAi,
+                    enabled: true,
+                    base_url: "http://127.0.0.1:8080/v1".to_string(),
+                    model: "apple-ai".to_string(),
+                    max_tokens: 256,
+                    enable_thinking: false,
+                    priority: 2,
+                },
+                ProviderEndpoint {
                     kind: ProviderKind::NvidiaNim,
                     enabled: true,
                     base_url: "https://integrate.api.nvidia.com/v1".to_string(),
                     model: std::env::var("NVIDIA_MODEL")
-                        .unwrap_or_else(|_| "nvidia/nemotron-3.5-bolt-e4b".to_string()),
+                        .unwrap_or_else(|_| "nvidia/nemotron-3.5-lightning-30b-a3b".to_string()),
                     max_tokens: 256,
                     enable_thinking: false,
-                    priority: 2,
+                    priority: 3,
                 },
                 ProviderEndpoint {
                     kind: ProviderKind::Gemini,
@@ -71,7 +85,7 @@ impl Default for HydraConfig {
                     model: "gemini-2.5-flash".to_string(),
                     max_tokens: 256,
                     enable_thinking: false,
-                    priority: 3,
+                    priority: 4,
                 },
                 ProviderEndpoint {
                     kind: ProviderKind::AgyDelegation,
@@ -80,9 +94,12 @@ impl Default for HydraConfig {
                     model: "agy-coordinator".to_string(),
                     max_tokens: 512,
                     enable_thinking: false,
-                    priority: 4,
+                    priority: 5,
                 },
             ],
+            nvidia_fast_model: "nvidia/nemotron-3.5-bolt-e4b".to_string(),
+            nvidia_balanced_model: "nvidia/nemotron-3.5-lightning-30b-a3b".to_string(),
+            nvidia_hard_model: "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string(),
             circuit_breaker_cooldown_secs: 120,
             max_consecutive_failures: 2,
             prefer_local_on_low_surprise: true,
@@ -158,7 +175,8 @@ impl HydraRouter {
                     ProviderKind::NvidiaNim => 0,
                     ProviderKind::Gemini => 1,
                     ProviderKind::AgyDelegation => 2,
-                    ProviderKind::LocalObliterated => 3,
+                    ProviderKind::AppleAi => 3,
+                    ProviderKind::LocalObliterated => 4,
                 }
             } else if high_conviction_regime && e.kind == ProviderKind::AgyDelegation {
                 1
@@ -180,15 +198,16 @@ mod tests {
         let now = Instant::now();
         let chain = router.route_chain(None, now);
         assert_eq!(chain[0].kind, ProviderKind::LocalObliterated);
-        assert_eq!(chain[1].kind, ProviderKind::NvidiaNim);
-        assert_eq!(chain[2].kind, ProviderKind::Gemini);
-        assert_eq!(chain[3].kind, ProviderKind::AgyDelegation);
+        assert_eq!(chain[1].kind, ProviderKind::AppleAi);
+        assert_eq!(chain[2].kind, ProviderKind::NvidiaNim);
+        assert_eq!(chain[3].kind, ProviderKind::Gemini);
+        assert_eq!(chain[4].kind, ProviderKind::AgyDelegation);
 
         // Trip LocalObliterated after 2 consecutive failures
         router.record_failure(ProviderKind::LocalObliterated, now);
         router.record_failure(ProviderKind::LocalObliterated, now);
         let failover = router.route_chain(None, now);
-        assert_eq!(failover[0].kind, ProviderKind::NvidiaNim);
+        assert_eq!(failover[0].kind, ProviderKind::AppleAi);
         assert!(
             !failover
                 .iter()
@@ -206,6 +225,6 @@ mod tests {
         let cfg = HydraConfig::default();
         let json = serde_json::to_string_pretty(&cfg).unwrap();
         let parsed: HydraConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.endpoints.len(), 4);
+        assert_eq!(parsed.endpoints.len(), 5);
     }
 }
