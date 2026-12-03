@@ -23,47 +23,48 @@ pub struct AgentLlmConfig {
     pub timeout_secs: u64,
 }
 
-fn read_nvidia_api_key() -> Option<String> {
-    if let Ok(key) = std::env::var("NVIDIA_API_KEY")
-        && !key.trim().is_empty()
-    {
-        return Some(key.trim().to_string());
-    }
-    #[cfg(target_os = "macos")]
-    {
-        for service in ["NVIDIA_API_KEY", "nvidia-api-key", "multi-model-ai-gateway"] {
-            if let Ok(out) = std::process::Command::new("security")
-                .args(["find-generic-password", "-s", service, "-w"])
-                .output()
-                && out.status.success()
-            {
-                let key = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !key.is_empty() {
-                    return Some(key);
-                }
-            }
-        }
-    }
-    None
-}
-
 impl Default for AgentLlmConfig {
     fn default() -> Self {
-        if let Some(key) = read_nvidia_api_key() {
+        if let Ok(explicit_url) = std::env::var("TRADING_AGENT_BASE_URL")
+            && !explicit_url.trim().is_empty()
+        {
+            return Self {
+                base_url: explicit_url.trim().to_string(),
+                api_key: std::env::var("TRADING_AGENT_API_KEY")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                model: std::env::var("TRADING_AGENT_MODEL")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "antigravity-agent".to_string()),
+                timeout_secs: 45,
+            };
+        }
+        if let Some(key) = crate::read_nvidia_api_key() {
             return Self {
                 base_url: "https://integrate.api.nvidia.com/v1".to_string(),
                 api_key: Some(key),
                 model: std::env::var("TRADING_AGENT_MODEL")
-                    .unwrap_or_else(|_| "nvidia/nemotron-3.5-bolt-e4b".to_string()),
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "nvidia/nemotron-3.5-bolt-e4b".to_string()),
                 timeout_secs: 90,
             };
         }
         Self {
-            base_url: std::env::var("TRADING_AGENT_BASE_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:8080/v1".to_string()),
-            api_key: std::env::var("TRADING_AGENT_API_KEY").ok(),
+            base_url: "http://127.0.0.1:8080/v1".to_string(),
+            api_key: std::env::var("TRADING_AGENT_API_KEY")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
             model: std::env::var("TRADING_AGENT_MODEL")
-                .unwrap_or_else(|_| "antigravity-agent".to_string()),
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "antigravity-agent".to_string()),
             timeout_secs: 45,
         }
     }
@@ -307,6 +308,12 @@ pub fn parse_ai_param_seeds_json(raw: &str) -> Vec<StrategyParams> {
         .collect()
 }
 
+fn has_explicit_agent_url() -> bool {
+    std::env::var("TRADING_AGENT_BASE_URL")
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
 /// Non-blockingly asks NVIDIA NIM (using JEPA latent forecast, regime surprise, distilled lessons,
 /// and recent price bars) to propose bounded `StrategyParams` seeds for backtest optimization.
 pub fn trigger_ai_param_seeds_if_stale(
@@ -326,7 +333,7 @@ pub fn trigger_ai_param_seeds_if_stale(
         return false;
     }
     let cfg = AgentLlmConfig::default();
-    if cfg.api_key.is_none() && std::env::var("TRADING_AGENT_BASE_URL").is_err() {
+    if cfg.api_key.is_none() && !has_explicit_agent_url() {
         return false;
     }
     let inflight = SEED_INFLIGHT.get_or_init(|| Mutex::new(HashSet::new()));
@@ -439,7 +446,7 @@ pub fn trigger_background_agent_if_stale(
         return false;
     }
     let cfg = AgentLlmConfig::default();
-    if cfg.api_key.is_none() && std::env::var("TRADING_AGENT_BASE_URL").is_err() {
+    if cfg.api_key.is_none() && !has_explicit_agent_url() {
         return false;
     }
     let inflight = AGENT_INFLIGHT.get_or_init(|| Mutex::new(HashSet::new()));
@@ -544,6 +551,43 @@ pub fn run_native_agents_with_dir(
     cfg: &AgentLlmConfig,
     memory_dir: Option<&Path>,
 ) -> Result<AgentReport, String> {
+    let model = cfg.model.clone();
+    run_native_agents_inner(symbol, market_context, memory_dir, &model, |sys, usr| {
+        chat_completion(cfg, sys, usr)
+    })
+}
+
+/// Runs the native 4-stage multi-agent analysis pipeline through [`crate::hydra::HydraRouter`],
+/// using JEPA-regime-aware routing and circuit-breaker failover across all configured providers.
+pub fn run_native_agents_with_hydra(
+    symbol: &str,
+    market_context: &str,
+    router: &mut crate::hydra::HydraRouter,
+    jepa: Option<&JepaForecast>,
+    memory_dir: Option<&Path>,
+) -> Result<AgentReport, String> {
+    run_native_agents_inner(
+        symbol,
+        market_context,
+        memory_dir,
+        "hydra-router",
+        |sys, usr| {
+            let resp = router.chat_completion(sys, usr, jepa)?;
+            Ok(resp.content)
+        },
+    )
+}
+
+fn run_native_agents_inner<F>(
+    symbol: &str,
+    market_context: &str,
+    memory_dir: Option<&Path>,
+    source_model: &str,
+    mut complete: F,
+) -> Result<AgentReport, String>
+where
+    F: FnMut(&str, &str) -> Result<String, String>,
+{
     let ticker = to_us_ticker(symbol);
     let qfex_sym = crate::to_qfex_symbol(symbol);
     let headlines = fetch_yahoo_headlines(&ticker, 5);
@@ -570,38 +614,33 @@ pub fn run_native_agents_with_dir(
     // Numerical market context is QFEX-only; Yahoo contributes headlines, never candles.
     let fresh_context = format!("{market_context}\nRecent Headlines:\n{news_block}");
 
-    let technical = chat_completion(
-        cfg,
+    let technical = complete(
         "You are a US Equity / QFEX 24x7 DRBT-Grid Technical Analyst. Evaluate strictly against the ticker's active interval and EntryMode/ExitMode in Context (do not demand another interval like 9m). Plain ASCII only (no LaTeX or $ symbols).",
         &format!("Symbol: {qfex_sym} (US: {ticker})\nContext:\n{fresh_context}"),
     )?;
 
-    let bull_case = chat_completion(
-        cfg,
+    let bull_case = complete(
         "You are a Bullish DRBT-Grid Researcher. Give the strongest 3-bullet case for breakout continuation on the active configured interval. Plain ASCII only (no LaTeX).",
         &format!(
             "Symbol: {qfex_sym} (US: {ticker})\nTechnicals:\n{technical}\nContext:\n{fresh_context}"
         ),
     )?;
 
-    let bear_case = chat_completion(
-        cfg,
+    let bear_case = complete(
         "You are a Bearish DRBT-Grid Researcher. Give the strongest 3-bullet case for a false breakout or stop-loss risk on the active configured interval. Plain ASCII only (no LaTeX).",
         &format!(
             "Symbol: {qfex_sym} (US: {ticker})\nTechnicals:\n{technical}\nContext:\n{fresh_context}"
         ),
     )?;
 
-    let risk_review = chat_completion(
-        cfg,
+    let risk_review = complete(
         "You are a DRBT-Grid Risk Manager. QFEX operates 24x7 at strictly 1.0x zero leverage with 10 bps taker fees. Evaluate the active SL, TP, and trailing stop risk in plain ASCII (no LaTeX).",
         &format!(
             "Symbol: {qfex_sym} (US: {ticker})\nBull:\n{bull_case}\nBear:\n{bear_case}\nTicker Observations:\n{lessons_block}\nContext:\n{fresh_context}"
         ),
     )?;
 
-    let decision = sanitize_plain_text(&chat_completion(
-        cfg,
+    let decision = sanitize_plain_text(&complete(
         "You are a DRBT-Grid Portfolio Manager. Output BUY, SELL, or HOLD on the first word followed by a 2-sentence plain-ASCII rationale (no LaTeX, no markdown fences) based strictly on the current bars, JEPA state, and active interval.",
         &format!(
             "Symbol: {qfex_sym} (US: {ticker})\nContext:\n{market_context}\nTechnical:\n{technical}\nBull:\n{bull_case}\nBear:\n{bear_case}\nRisk:\n{risk_review}"
@@ -625,7 +664,7 @@ pub fn run_native_agents_with_dir(
         risk_review: sanitize_plain_text(&risk_review),
         decision,
     };
-    spawn_stealth_observer(&report, &cfg.model, memory_dir);
+    spawn_stealth_observer(&report, source_model, memory_dir);
     Ok(report)
 }
 
@@ -784,6 +823,23 @@ mod tests {
         assert!(nvda.contains("UpperHalfCross") && !nvda.contains("\\text") && !nvda.contains('$'));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agent_llm_config_respects_explicit_base_url() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap();
+        let prev = std::env::var("TRADING_AGENT_BASE_URL").ok();
+        unsafe {
+            std::env::set_var("TRADING_AGENT_BASE_URL", "http://127.0.0.1:11434/v1");
+        }
+        let cfg = AgentLlmConfig::default();
+        if let Some(v) = prev {
+            unsafe { std::env::set_var("TRADING_AGENT_BASE_URL", v) };
+        } else {
+            unsafe { std::env::remove_var("TRADING_AGENT_BASE_URL") };
+        }
+        assert_eq!(cfg.base_url, "http://127.0.0.1:11434/v1");
     }
 
     #[test]

@@ -1,9 +1,21 @@
+//! Standalone JEPA + Multi-Provider Hydra AI Auto-Router crate.
+//!
+//! Models:
+//! - **8-D JEPA ([`jepa`])**: Self-supervised latent market-state predictor with DCT-II frequency rhythm,
+//!   elastic identity regularization, VICReg-style variance floor, and incremental weight persistence.
+//! - **Hydra Auto-Router ([`hydra`])**: JEPA-regime-aware circuit-breaker router across Local Obliterated
+//!   (MLX / Ollama / LM Studio), Apple Intelligence (`apple-ai-bridge`), NVIDIA NIM, Google Gemini,
+//!   and Antigravity (`antigravity-bridge`) delegation.
+//! - **4-Stage Trading Agents ([`trading_agents`])**: Technical Analyst -> Bull & Bear Researchers ->
+//!   Risk Manager -> Portfolio Manager, with ticker-isolated memory and stealth local distillation.
+
 use serde::{Deserialize, Serialize};
 
 pub mod hydra;
 pub mod jepa;
 pub mod trading_agents;
 
+/// Single OHLCV market bar used by JEPA encoding and strategy context.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Bar {
     pub ts: i64,
@@ -112,4 +124,31 @@ pub fn symbol_slug(symbol: &str) -> String {
         .collect()
 }
 
+/// No-op QoS hook in standalone builds (used on macOS host apps to lower background thread priority).
 pub fn apply_cooling_qos() {}
+
+/// Reads `NVIDIA_API_KEY` from the environment or macOS Keychain (`NVIDIA_API_KEY`,
+/// `nvidia-api-key`, `multi-model-ai-gateway`).
+pub(crate) fn read_nvidia_api_key() -> Option<String> {
+    if let Ok(key) = std::env::var("NVIDIA_API_KEY")
+        && !key.trim().is_empty()
+    {
+        return Some(key.trim().to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for service in ["NVIDIA_API_KEY", "nvidia-api-key", "multi-model-ai-gateway"] {
+            if let Ok(out) = std::process::Command::new("security")
+                .args(["find-generic-password", "-s", service, "-w"])
+                .output()
+                && out.status.success()
+            {
+                let key = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !key.is_empty() {
+                    return Some(key);
+                }
+            }
+        }
+    }
+    None
+}

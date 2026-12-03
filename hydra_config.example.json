@@ -1,0 +1,55 @@
+{
+  "endpoints": [
+    {
+      "kind": "local_obliterated",
+      "enabled": true,
+      "base_url": "http://127.0.0.1:8080/v1",
+      "model": "local-model",
+      "max_tokens": 256,
+      "enable_thinking": false,
+      "priority": 1
+    },
+    {
+      "kind": "apple_ai",
+      "enabled": true,
+      "base_url": "http://127.0.0.1:8080/v1",
+      "model": "apple-ai",
+      "max_tokens": 256,
+      "enable_thinking": false,
+      "priority": 2
+    },
+    {
+      "kind": "nvidia_nim",
+      "enabled": true,
+      "base_url": "https://integrate.api.nvidia.com/v1",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "max_tokens": 256,
+      "enable_thinking": false,
+      "priority": 3
+    },
+    {
+      "kind": "gemini",
+      "enabled": true,
+      "base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "model": "gemini-2.5-flash",
+      "max_tokens": 256,
+      "enable_thinking": false,
+      "priority": 4
+    },
+    {
+      "kind": "agy_delegation",
+      "enabled": true,
+      "base_url": "http://127.0.0.1:8787/agy",
+      "model": "agy-coordinator",
+      "max_tokens": 512,
+      "enable_thinking": false,
+      "priority": 5
+    }
+  ],
+  "nvidia_fast_model": "nvidia/nemotron-3.5-bolt-e4b",
+  "nvidia_balanced_model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "nvidia_hard_model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+  "circuit_breaker_cooldown_secs": 120,
+  "max_consecutive_failures": 2,
+  "prefer_local_on_low_surprise": true
+}
