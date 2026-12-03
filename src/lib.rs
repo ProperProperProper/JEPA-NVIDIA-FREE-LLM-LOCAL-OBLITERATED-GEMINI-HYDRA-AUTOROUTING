@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+pub mod hydra;
 pub mod jepa;
 pub mod trading_agents;
 
