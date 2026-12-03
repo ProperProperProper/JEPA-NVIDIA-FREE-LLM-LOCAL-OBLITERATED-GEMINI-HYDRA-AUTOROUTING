@@ -46,8 +46,10 @@ impl Default for HydraConfig {
                 ProviderEndpoint {
                     kind: ProviderKind::LocalObliterated,
                     enabled: true,
-                    base_url: "http://127.0.0.1:11434/v1".to_string(),
-                    model: "qwen3-obliterated:8b".to_string(),
+                    base_url: std::env::var("LOCAL_LLM_URL")
+                        .unwrap_or_else(|_| "http://127.0.0.1:8080/v1".to_string()),
+                    model: std::env::var("LOCAL_LLM_MODEL")
+                        .unwrap_or_else(|_| "local-model".to_string()),
                     max_tokens: 256,
                     enable_thinking: false,
                     priority: 1,
@@ -56,7 +58,8 @@ impl Default for HydraConfig {
                     kind: ProviderKind::NvidiaNim,
                     enabled: true,
                     base_url: "https://integrate.api.nvidia.com/v1".to_string(),
-                    model: "nvidia/llama-3.1-nemotron-70b-instruct".to_string(),
+                    model: std::env::var("NVIDIA_MODEL")
+                        .unwrap_or_else(|_| "nvidia/nemotron-3.5-bolt-e4b".to_string()),
                     max_tokens: 256,
                     enable_thinking: false,
                     priority: 2,
