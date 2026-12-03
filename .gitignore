@@ -1,0 +1,12 @@
+/target
+.DS_Store
+**/.DS_Store
+.env
+.env.*
+*.key
+*.pem
+*.secret
+*token*
+jepa_weights.json
+agent_memory.json
+local_reasoning_adapter.jsonl
